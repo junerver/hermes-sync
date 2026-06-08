@@ -38,18 +38,20 @@ def collect_files(
         if filepath.is_file() and not filepath.is_symlink():
             collected.append(filepath)
 
+    home_resolved = hermes_home.resolve()
+
     # 2. Collect from included directories
     for dir_name in INCLUDED_DIRS:
         dir_path = hermes_home / dir_name
-        if not dir_path.is_dir():
+        if dir_path.is_symlink() or not dir_path.is_dir():
             continue
-        for file_path in _walk_included_dir(dir_path, dir_name):
+        for file_path in _walk_included_dir(dir_path, home_resolved):
             collected.append(file_path)
 
     return sorted(set(collected))
 
 
-def _walk_included_dir(dir_path: Path, dir_name: str) -> list[Path]:
+def _walk_included_dir(dir_path: Path, hermes_home_resolved: Path) -> list[Path]:
     """Walk an included directory and yield files that pass filters."""
     result: list[Path] = []
     try:
@@ -58,6 +60,11 @@ def _walk_included_dir(dir_path: Path, dir_name: str) -> list[Path]:
                 continue
             # Skip symlinks to avoid leaking external files
             if item.is_symlink():
+                continue
+            try:
+                if not item.resolve().is_relative_to(hermes_home_resolved):
+                    continue
+            except OSError:
                 continue
             rel = item.relative_to(dir_path.parent)
             if should_include_file(rel):

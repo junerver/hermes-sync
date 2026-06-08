@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from hermes_sync import restore as restore_module
 from hermes_sync.backup import create_backup
 from hermes_sync.manifest import BackupManifest
 from hermes_sync.restore import (
@@ -222,6 +223,41 @@ class TestRestoreBackup:
 
         with pytest.raises(RestoreError, match="Unsafe"):
             restore_backup(output, hermes_home=str(target / ".hermes"))
+
+    def test_rolls_back_target_copy_failure(
+        self, fake_hermes: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Target copy failures should not leave a partially restored home."""
+        output = tmp_path / "test.zip"
+        create_backup(output_path=output, hermes_home=str(fake_hermes))
+        _tamper_manifest(output, ["config.yaml", "SOUL.md"])
+
+        target_home = tmp_path / "restore_target" / ".hermes"
+        target_home.mkdir(parents=True)
+        (target_home / "config.yaml").write_text("old config")
+        (target_home / "SOUL.md").write_text("old soul")
+
+        real_copy2 = restore_module.shutil.copy2
+        state = {"target_copies": 0, "failed": False}
+
+        def fail_second_target_copy(src, dst, *args, **kwargs):
+            dst_path = Path(dst)
+            if dst_path.is_relative_to(target_home):
+                rel = dst_path.relative_to(target_home)
+                if "backups" not in rel.parts:
+                    state["target_copies"] += 1
+                    if state["target_copies"] == 2 and not state["failed"]:
+                        state["failed"] = True
+                        raise OSError("simulated target copy failure")
+            return real_copy2(src, dst, *args, **kwargs)
+
+        monkeypatch.setattr(restore_module.shutil, "copy2", fail_second_target_copy)
+
+        with pytest.raises(RestoreError, match="rolled back"):
+            restore_backup(output, hermes_home=str(target_home))
+
+        assert (target_home / "config.yaml").read_text() == "old config"
+        assert (target_home / "SOUL.md").read_text() == "old soul"
 
 
 class TestGetBackupFiles:

@@ -1,12 +1,11 @@
 """Restore logic: read zip → validate → extract to Hermes home."""
 
-import os
 import shutil
 import tempfile
 import zipfile
 from pathlib import Path
 
-from .backup import MANIFEST_PATH, create_backup
+from .backup import MANIFEST_PATH
 from .detector import detect_hermes_home
 from .manifest import BackupManifest
 
@@ -212,6 +211,10 @@ def restore_backup(
         "pre_restore_backup": str(safety_dir),
     }
 
+    rollback_files: list[tuple[Path, Path]] = []
+    created_files: list[Path] = []
+    created_dirs: list[Path] = []
+
     try:
         # Extract all files to staging area
         with zipfile.ZipFile(zip_path, "r") as zf:
@@ -222,6 +225,7 @@ def restore_backup(
                 stage_target.write_bytes(data)
 
         # ── Step 4: Copy from staging to target ──
+        rollback_dir = tmp_dir / ".rollback"
         for file_rel in manifest.files:
             source = tmp_dir / file_rel
             target = home / file_rel
@@ -229,18 +233,68 @@ def restore_backup(
             parent = target.parent
             if not parent.exists():
                 parent.mkdir(parents=True, exist_ok=True)
+                created_dirs.append(parent)
                 stats["created_dirs"] = int(stats["created_dirs"]) + 1
+
+            if target.exists() or target.is_symlink():
+                rollback_target = rollback_dir / file_rel
+                rollback_target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(target, rollback_target)
+                rollback_files.append((target, rollback_target))
+            else:
+                created_files.append(target)
 
             shutil.copy2(source, target)
             stats["restored"] = int(stats["restored"]) + 1
 
     except Exception as e:
-        raise RestoreError(f"Extraction failed: {e}") from e
+        rollback_errors = _rollback_restore(
+            rollback_files=rollback_files,
+            created_files=created_files,
+            created_dirs=created_dirs,
+        )
+        if rollback_errors:
+            raise RestoreError(
+                f"Restore failed: {e}. Rollback had errors: "
+                + "; ".join(rollback_errors[:5])
+            ) from e
+        raise RestoreError(f"Restore failed and changes were rolled back: {e}") from e
     finally:
         if tmp_dir.exists():
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
     return stats  # type: ignore[return-value]
+
+
+def _rollback_restore(
+    rollback_files: list[tuple[Path, Path]],
+    created_files: list[Path],
+    created_dirs: list[Path],
+) -> list[str]:
+    """Undo target mutations from a failed restore operation."""
+    errors: list[str] = []
+
+    for target in reversed(created_files):
+        try:
+            if target.exists() or target.is_symlink():
+                target.unlink()
+        except OSError as e:
+            errors.append(f"remove {target}: {e}")
+
+    for target, rollback_source in reversed(rollback_files):
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(rollback_source, target)
+        except OSError as e:
+            errors.append(f"restore {target}: {e}")
+
+    for directory in reversed(created_dirs):
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
+
+    return errors
 
 
 def get_backup_files(zip_path: Path) -> list[str]:

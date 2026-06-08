@@ -84,6 +84,22 @@ class TestCollectFiles:
         file_names = [f.name for f in files]
         assert "external_link.txt" not in file_names
 
+    def test_excludes_symlinked_included_directory(self, tmp_path: Path):
+        """Included dirs that are symlinks should not leak external files."""
+        hermes_home = tmp_path / ".hermes"
+        hermes_home.mkdir()
+        (hermes_home / "config.yaml").write_text("model: test")
+
+        external = tmp_path / "external_skills"
+        external.mkdir()
+        (external / "secret.txt").write_text("external secret")
+        (hermes_home / "skills").symlink_to(external, target_is_directory=True)
+
+        files = collect_files(hermes_home)
+        rel_paths = [f.relative_to(hermes_home).as_posix() for f in files]
+        assert "config.yaml" in rel_paths
+        assert "skills/secret.txt" not in rel_paths
+
 
 class TestCreateBackup:
     def test_creates_zip_file(self, fake_hermes: Path, tmp_path: Path):
