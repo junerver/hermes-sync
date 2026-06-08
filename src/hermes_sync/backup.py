@@ -1,5 +1,6 @@
 """Backup logic: scan Hermes home → collect files → create zip."""
 
+import os
 import zipfile
 from pathlib import Path
 
@@ -34,7 +35,7 @@ def collect_files(
         if exclude_auth and filename == "auth.json":
             continue
         filepath = hermes_home / filename
-        if filepath.is_file():
+        if filepath.is_file() and not filepath.is_symlink():
             collected.append(filepath)
 
     # 2. Collect from included directories
@@ -54,6 +55,9 @@ def _walk_included_dir(dir_path: Path, dir_name: str) -> list[Path]:
     try:
         for item in dir_path.rglob("*"):
             if not item.is_file():
+                continue
+            # Skip symlinks to avoid leaking external files
+            if item.is_symlink():
                 continue
             rel = item.relative_to(dir_path.parent)
             if should_include_file(rel):
@@ -92,12 +96,18 @@ def create_backup(
         total_files=len(files),
     )
 
-    # Determine output path
+    # Determine output path with random suffix to avoid collision
     if output_path is None:
+        import random
+        import string
         from datetime import datetime
 
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        output_path = Path(f"hermes-backup-{hostname}-{ts}.zip")
+        rand = "".join(random.choices(string.ascii_lowercase + string.digits, k=4))
+        output_path = Path(f"hermes-backup-{hostname}-{ts}-{rand}.zip")
+
+    # Ensure parent directory exists
+    output_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Create zip
     total_size = 0
@@ -105,10 +115,10 @@ def create_backup(
         # Write manifest first
         zf.writestr(MANIFEST_PATH, manifest.to_bytes())
 
-        # Write collected files
+        # Write collected files using POSIX paths
         for file_path in files:
             rel = file_path.relative_to(home)
-            arcname = str(rel)
+            arcname = rel.as_posix()  # Always use forward slashes
             zf.write(file_path, arcname)
             total_size += file_path.stat().st_size
             manifest.files.append(arcname)
@@ -129,6 +139,7 @@ def _update_manifest_in_zip(zip_path: Path, manifest: BackupManifest) -> None:
     import tempfile
 
     tmp_fd, tmp_path = tempfile.mkstemp(suffix=".zip")
+    os.close(tmp_fd)  # Close fd immediately to avoid leak
     tmp = Path(tmp_path)
     try:
         with (
@@ -148,9 +159,6 @@ def _update_manifest_in_zip(zip_path: Path, manifest: BackupManifest) -> None:
 
 def list_backups(zip_path: Path) -> list[BackupManifest]:
     """List all backup manifests in a zip archive.
-
-    For now, a zip contains one backup, but we support the list interface
-    for future multi-backup archives.
 
     Args:
         zip_path: Path to the backup zip file.

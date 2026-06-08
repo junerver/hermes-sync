@@ -63,6 +63,10 @@ class TestManifestSerialization:
         assert "42" in summary
         assert "1.0 MB" in summary
 
+    def test_format_size_1536_bytes(self):
+        """1536 bytes should show as 1.5 KB, not 1.0 KB (#11)."""
+        assert BackupManifest._format_size(1536) == "1.5 KB"
+
     def test_format_size_bytes(self):
         assert BackupManifest._format_size(500) == "500.0 B"
 

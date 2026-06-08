@@ -72,6 +72,18 @@ class TestCollectFiles:
         files = collect_files(fake_hermes)
         assert files == sorted(files)
 
+    def test_excludes_symlinks(self, fake_hermes: Path):
+        """Symlinks should be excluded from backup (#5)."""
+        # Create a symlink to an external file
+        external = fake_hermes.parent / "external_secret.txt"
+        external.write_text("secret content")
+        link = fake_hermes / "skills" / "external_link.txt"
+        link.symlink_to(external)
+
+        files = collect_files(fake_hermes)
+        file_names = [f.name for f in files]
+        assert "external_link.txt" not in file_names
+
 
 class TestCreateBackup:
     def test_creates_zip_file(self, fake_hermes: Path, tmp_path: Path):
@@ -105,6 +117,15 @@ class TestCreateBackup:
         assert manifest.total_files > 0
         assert manifest.total_size_bytes > 0
         assert manifest.hostname != ""
+
+    def test_manifest_uses_posix_paths(self, fake_hermes: Path, tmp_path: Path):
+        """Backup manifest must use forward slashes (#4)."""
+        output = tmp_path / "test-backup.zip"
+        _, manifest = create_backup(
+            output_path=output, hermes_home=str(fake_hermes)
+        )
+        for f in manifest.files:
+            assert "\\" not in f, f"Non-POSIX path in manifest: {f}"
 
     def test_manifest_readable_from_zip(self, fake_hermes: Path, tmp_path: Path):
         output = tmp_path / "test-backup.zip"

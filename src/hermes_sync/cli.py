@@ -118,16 +118,18 @@ def list_cmd(archive: str) -> None:
 @click.argument("archive", type=click.Path(exists=True))
 @click.option("--hermes-home", type=str, default=None, help="Override target Hermes home directory")
 @click.option("--dry-run", is_flag=True, help="Show what would be restored without writing")
-@click.option("--force", "-f", is_flag=True, help="Overwrite without confirmation")
 @click.option("--yes", "-y", is_flag=True, help="Skip confirmation prompt")
 def restore(
     archive: str,
     hermes_home: str | None,
     dry_run: bool,
-    force: bool,
     yes: bool,
 ) -> None:
-    """Restore Hermes configuration from a backup archive."""
+    """Restore Hermes configuration from a backup archive.
+
+    Before restoring, a safety backup of the current Hermes state is created
+    automatically to allow rollback if something goes wrong.
+    """
     zip_path = Path(archive)
 
     # Read manifest
@@ -140,6 +142,17 @@ def restore(
     # Show backup info
     console.print()
     console.print(Panel(manifest.summary(), title="Backup Info", border_style="blue"))
+
+    # Validate paths early
+    from .detector import detect_hermes_home
+    from .restore import validate_manifest_paths
+
+    try:
+        home = detect_hermes_home(hermes_home)
+        validate_manifest_paths(home, manifest.files)
+    except (RestoreError, Exception) as e:
+        console.print(f"\n[red]Validation failed:[/red] {e}")
+        sys.exit(1)
 
     # Preview changes
     try:
@@ -167,26 +180,32 @@ def restore(
         return
 
     # Confirm
-    if not force and not yes:
+    if not yes:
         total = len(preview["will_create"]) + len(preview["will_overwrite"])
-        if not click.confirm(f"\nRestore {total} files to Hermes home?"):
+        console.print(
+            "\n[yellow]⚠ A safety backup of your current Hermes state will be "
+            "created before restoring.[/yellow]"
+        )
+        if not click.confirm(f"Restore {total} files to Hermes home?"):
             console.print("[dim]Cancelled.[/dim]")
             return
 
-    # Execute restore
+    # Execute restore (includes pre-restore backup)
     try:
-        stats = restore_backup(zip_path, hermes_home=hermes_home, force=force)
+        stats = restore_backup(zip_path, hermes_home=hermes_home)
     except RestoreError as e:
         console.print(f"\n[red]Restore failed:[/red] {e}")
         sys.exit(1)
 
     console.print()
+    pre_backup = stats.get("pre_restore_backup", "")
     console.print(
         Panel(
             f"[green]✓ Restore completed[/green]\n\n"
             f"[dim]Restored:[/dim]      {stats['restored']} files\n"
-            f"[dim]Skipped:[/dim]       {stats['skipped']} files\n"
-            f"[dim]Dirs created:[/dim]  {stats['created_dirs']}",
+            f"[dim]Dirs created:[/dim]  {stats['created_dirs']}\n\n"
+            f"[cyan]Safety backup:[/cyan] {pre_backup}\n"
+            f"[dim]If anything went wrong, you can restore from the safety backup.[/dim]",
             title="Hermes Restore",
             border_style="green",
         )

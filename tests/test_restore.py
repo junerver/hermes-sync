@@ -13,7 +13,65 @@ from hermes_sync.restore import (
     preview_restore,
     read_manifest,
     restore_backup,
+    validate_manifest_paths,
 )
+
+
+class TestValidateManifestPaths:
+    """Test path security validation (#1 from review)."""
+
+    def test_valid_relative_paths(self, tmp_path: Path):
+        home = tmp_path / ".hermes"
+        home.mkdir()
+        validate_manifest_paths(home, ["config.yaml", "skills/test/SKILL.md"])
+
+    def test_rejects_parent_traversal(self, tmp_path: Path):
+        home = tmp_path / ".hermes"
+        home.mkdir()
+        with pytest.raises(RestoreError, match="Unsafe path component"):
+            validate_manifest_paths(home, ["../outside.txt"])
+
+    def test_rejects_deep_traversal(self, tmp_path: Path):
+        home = tmp_path / ".hermes"
+        home.mkdir()
+        with pytest.raises(RestoreError, match="Unsafe path component"):
+            validate_manifest_paths(home, ["skills/../../outside.txt"])
+
+    def test_rejects_absolute_posix_path(self, tmp_path: Path):
+        home = tmp_path / ".hermes"
+        home.mkdir()
+        with pytest.raises(RestoreError, match="Absolute path"):
+            validate_manifest_paths(home, ["/tmp/outside.txt"])
+
+    def test_rejects_windows_drive_path(self, tmp_path: Path):
+        home = tmp_path / ".hermes"
+        home.mkdir()
+        with pytest.raises(RestoreError, match="Windows drive"):
+            validate_manifest_paths(home, ["C:\\Users\\test\\file.txt"])
+
+    def test_rejects_unc_path(self, tmp_path: Path):
+        home = tmp_path / ".hermes"
+        home.mkdir()
+        with pytest.raises(RestoreError, match="UNC path"):
+            validate_manifest_paths(home, ["\\\\server\\share\\file.txt"])
+
+    def test_rejects_backslash_paths(self, tmp_path: Path):
+        home = tmp_path / ".hermes"
+        home.mkdir()
+        with pytest.raises(RestoreError, match="Backslash"):
+            validate_manifest_paths(home, ["skills\\test\\SKILL.md"])
+
+    def test_rejects_empty_path(self, tmp_path: Path):
+        home = tmp_path / ".hermes"
+        home.mkdir()
+        with pytest.raises(RestoreError, match="Empty path"):
+            validate_manifest_paths(home, [""])
+
+    def test_rejects_dot_component(self, tmp_path: Path):
+        home = tmp_path / ".hermes"
+        home.mkdir()
+        with pytest.raises(RestoreError, match="Unsafe path component"):
+            validate_manifest_paths(home, ["./config.yaml"])
 
 
 class TestReadManifest:
@@ -45,11 +103,9 @@ class TestReadManifest:
 
 class TestPreviewRestore:
     def test_shows_files_to_create(self, fake_hermes: Path, tmp_path: Path):
-        # Create backup
         output = tmp_path / "test.zip"
         create_backup(output_path=output, hermes_home=str(fake_hermes))
 
-        # Preview against empty target
         target = tmp_path / "restore_target"
         target.mkdir()
         (target / ".hermes").mkdir()
@@ -58,11 +114,9 @@ class TestPreviewRestore:
         assert len(result["will_create"]) > 0
 
     def test_shows_files_to_overwrite(self, fake_hermes: Path, tmp_path: Path):
-        # Create backup
         output = tmp_path / "test.zip"
         create_backup(output_path=output, hermes_home=str(fake_hermes))
 
-        # Create target with existing config.yaml
         target = tmp_path / "restore_target"
         target.mkdir()
         (target / ".hermes").mkdir()
@@ -71,21 +125,31 @@ class TestPreviewRestore:
         result = preview_restore(output, str(target / ".hermes"))
         assert "config.yaml" in result["will_overwrite"]
 
-
-class TestRestoreBackup:
-    def test_restores_files(self, fake_hermes: Path, tmp_path: Path):
-        # Create backup
+    def test_rejects_malicious_manifest(self, fake_hermes: Path, tmp_path: Path):
+        """Preview should reject manifest with path traversal."""
         output = tmp_path / "test.zip"
         create_backup(output_path=output, hermes_home=str(fake_hermes))
 
-        # Create empty target
+        # Tamper the manifest to include a malicious path
+        _tamper_manifest(output, ["../outside.txt"])
+
+        target = tmp_path / "restore_target"
+        (target / ".hermes").mkdir(parents=True)
+
+        with pytest.raises(RestoreError, match="Unsafe path component"):
+            preview_restore(output, str(target / ".hermes"))
+
+
+class TestRestoreBackup:
+    def test_restores_files(self, fake_hermes: Path, tmp_path: Path):
+        output = tmp_path / "test.zip"
+        create_backup(output_path=output, hermes_home=str(fake_hermes))
+
         target = tmp_path / "restore_target"
         (target / ".hermes").mkdir(parents=True)
 
         stats = restore_backup(output, hermes_home=str(target / ".hermes"))
         assert stats["restored"] > 0
-
-        # Verify files exist
         assert (target / ".hermes" / "config.yaml").exists()
 
     def test_restores_skills(self, fake_hermes: Path, tmp_path: Path):
@@ -96,7 +160,6 @@ class TestRestoreBackup:
         (target / ".hermes").mkdir(parents=True)
 
         restore_backup(output, hermes_home=str(target / ".hermes"))
-        # Check skill files were restored
         skills_dir = target / ".hermes" / "skills"
         assert skills_dir.exists()
 
@@ -110,10 +173,11 @@ class TestRestoreBackup:
         stats = restore_backup(
             output, hermes_home=str(target / ".hermes"), dry_run=True
         )
-        assert stats["restored"] == 0  # dry run doesn't restore
+        assert stats["restored"] == 0
         assert stats["would_create"] > 0
 
-    def test_creates_safety_backup(self, fake_hermes: Path, tmp_path: Path):
+    def test_creates_pre_restore_backup(self, fake_hermes: Path, tmp_path: Path):
+        """Test that a safety backup is created before restore (#extra requirement)."""
         output = tmp_path / "test.zip"
         create_backup(output_path=output, hermes_home=str(fake_hermes))
 
@@ -122,11 +186,42 @@ class TestRestoreBackup:
         # Pre-create a config file
         (target / ".hermes" / "config.yaml").write_text("old config")
 
-        restore_backup(output, hermes_home=str(target / ".hermes"))
-        # Safety backup should exist
-        backups_dir = target / ".hermes" / "backups"
-        assert backups_dir.exists()
-        assert any(backups_dir.iterdir())
+        stats = restore_backup(output, hermes_home=str(target / ".hermes"))
+        pre_backup = str(stats.get("pre_restore_backup", ""))
+        assert pre_backup != ""
+        assert Path(pre_backup).exists()
+
+    def test_fails_on_missing_zip_entries(self, fake_hermes: Path, tmp_path: Path):
+        """Restore should fail if manifest declares files not in zip (#3)."""
+        output = tmp_path / "test.zip"
+        create_backup(output_path=output, hermes_home=str(fake_hermes))
+
+        # Tamper: add a fake entry to manifest that doesn't exist in zip
+        _tamper_manifest(
+            output,
+            ["config.yaml", "nonexistent_file.txt"],
+        )
+
+        target = tmp_path / "restore_target"
+        (target / ".hermes").mkdir(parents=True)
+
+        with pytest.raises(RestoreError, match="missing"):
+            restore_backup(output, hermes_home=str(target / ".hermes"))
+
+    def test_rejects_path_traversal_in_manifest(
+        self, fake_hermes: Path, tmp_path: Path
+    ):
+        """Restore should reject manifest with unsafe paths (#1)."""
+        output = tmp_path / "test.zip"
+        create_backup(output_path=output, hermes_home=str(fake_hermes))
+
+        _tamper_manifest(output, ["../outside.txt"])
+
+        target = tmp_path / "restore_target"
+        (target / ".hermes").mkdir(parents=True)
+
+        with pytest.raises(RestoreError, match="Unsafe"):
+            restore_backup(output, hermes_home=str(target / ".hermes"))
 
 
 class TestGetBackupFiles:
@@ -137,3 +232,33 @@ class TestGetBackupFiles:
         files = get_backup_files(output)
         assert "config.yaml" in files
         assert "manifest.json" not in files
+
+
+def _tamper_manifest(zip_path: Path, fake_files: list[str]) -> None:
+    """Helper: replace manifest in zip with one containing fake file list."""
+    import json
+    import shutil
+    import tempfile
+
+    tmp_fd, tmp_path_str = tempfile.mkstemp(suffix=".zip")
+    import os
+
+    os.close(tmp_fd)
+    tmp = Path(tmp_path_str)
+
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zin:
+            old_manifest = BackupManifest.from_bytes(zin.read("manifest.json"))
+            old_manifest.files = fake_files
+            old_manifest.total_files = len(fake_files)
+
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
+                for item in zin.infolist():
+                    if item.filename == "manifest.json":
+                        zout.writestr(item, old_manifest.to_bytes())
+                    else:
+                        zout.writestr(item, zin.read(item.filename))
+        shutil.move(str(tmp), str(zip_path))
+    finally:
+        if tmp.exists():
+            tmp.unlink()

@@ -34,7 +34,6 @@ class TestCLI:
         result = runner.invoke(main, ["restore", "--help"])
         assert result.exit_code == 0
         assert "--dry-run" in result.output
-        assert "--force" in result.output
 
     def test_backup_creates_zip(self, fake_hermes: Path, tmp_path: Path):
         runner = CliRunner()
@@ -131,7 +130,10 @@ class TestCLI:
         assert "completed" in result.output.lower()
         assert (target / ".hermes" / "config.yaml").exists()
 
-    def test_restore_force(self, fake_hermes: Path, tmp_path: Path):
+    def test_restore_shows_safety_backup_path(
+        self, fake_hermes: Path, tmp_path: Path
+    ):
+        """Restore CLI should show the pre-restore backup path."""
         from hermes_sync.backup import create_backup
 
         output = tmp_path / "restore-test.zip"
@@ -149,7 +151,38 @@ class TestCLI:
                 str(output),
                 "--hermes-home",
                 str(target / ".hermes"),
-                "--force",
+                "--yes",
             ],
         )
         assert result.exit_code == 0
+        assert "Safety backup" in result.output
+
+    def test_restore_rejects_malicious_archive(
+        self, fake_hermes: Path, tmp_path: Path
+    ):
+        """Restore CLI should reject archive with path traversal."""
+        from hermes_sync.backup import create_backup
+
+        output = tmp_path / "malicious.zip"
+        create_backup(output_path=output, hermes_home=str(fake_hermes))
+
+        # Tamper manifest
+        from tests.test_restore import _tamper_manifest
+
+        _tamper_manifest(output, ["../outside.txt"])
+
+        target = tmp_path / "target"
+        (target / ".hermes").mkdir(parents=True)
+
+        runner = CliRunner()
+        result = runner.invoke(
+            main,
+            [
+                "restore",
+                str(output),
+                "--hermes-home",
+                str(target / ".hermes"),
+                "--yes",
+            ],
+        )
+        assert result.exit_code != 0
