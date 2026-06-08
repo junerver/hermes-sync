@@ -6,8 +6,8 @@ Hermes Agent 配置同步工具 — 在多台电脑之间备份和恢复 Hermes 
 
 ```bash
 # 克隆项目
-git clone <repo-url>
-cd hermes_migration_backup
+git clone https://github.com/junerver/hermes-sync.git
+cd hermes-sync
 
 # 使用 uv 安装
 uv sync
@@ -55,6 +55,8 @@ uv run hermes-sync list my-backup.zip
 
 ### 恢复
 
+恢复前会自动备份当前 Hermes 现场，防止恢复失败导致数据丢失。
+
 ```bash
 # 预览恢复内容（不实际写入）
 uv run hermes-sync restore my-backup.zip --dry-run
@@ -62,8 +64,8 @@ uv run hermes-sync restore my-backup.zip --dry-run
 # 恢复（交互确认）
 uv run hermes-sync restore my-backup.zip
 
-# 强制恢复（跳过确认）
-uv run hermes-sync restore my-backup.zip --force
+# 跳过确认提示
+uv run hermes-sync restore my-backup.zip --yes
 
 # 恢复到指定目录
 uv run hermes-sync restore my-backup.zip --hermes-home /path/to/.hermes
@@ -90,6 +92,14 @@ uv run hermes-sync restore my-backup.zip --hermes-home /path/to/.hermes
 - `logs/` / `cache/` — 日志和缓存（可再生）
 - `*.lock` / `*.pid` — 运行时文件
 - `models_dev_cache.json` — 模型缓存（~2MB，可再生）
+
+## 安全特性
+
+- **路径校验** — 恢复时验证所有归档路径，防止路径穿越攻击
+- **归档完整性** — 恢复前检查 manifest 与 zip 内容一致
+- **现场备份** — 恢复前自动备份当前 Hermes 状态
+- **跨平台路径** — 归档内统一使用 POSIX 路径（正斜杠）
+- **Symlink 排除** — 备份时跳过符号链接，避免泄露外部文件
 
 ## 跨平台使用
 
