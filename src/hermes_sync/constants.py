@@ -9,6 +9,7 @@ CRITICAL_FILES: list[str] = [
     "SOUL.md",
     "auth.json",
     "channel_directory.json",
+    "knowledge-base.md",
 ]
 
 # ── Directories to include (with their exclusions) ────────────
@@ -32,6 +33,12 @@ INCLUDED_DIRS: dict[str, list[str]] = {
     "cron": [
         ".tick.lock",
         "output/**",
+    ],
+    "scripts": [],
+    "assets": [],
+    "config": [
+        "*.log",
+        "*.log.*",
     ],
     "profiles": [],
 }

@@ -28,3 +28,6 @@ htmlcov/
 
 # uv
 uv.lock
+
+# Backup archives
+*.zip
